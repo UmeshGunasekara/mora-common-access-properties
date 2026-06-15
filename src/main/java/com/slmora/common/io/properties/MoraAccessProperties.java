@@ -9,14 +9,20 @@ package com.slmora.common.io.properties;
 
 import com.slmora.common.logging.MoraLogger;
 
+import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The {@code MoraHexUtilities} Class created for Utility class to handle reading and writing of Java property and XML property files.
@@ -61,6 +67,19 @@ public class MoraAccessProperties
 {
     private final MoraLogger LOGGER = MoraLogger.getLogger(MoraAccessProperties.class);
 
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z0-9_.-]+)}");
+
+     /**
+     * Read Given property form given property file in project resource
+     *
+     * @param propertyFileName as String Object with file name of property file
+     * @param propertyRef as String Object with reference of property
+     * @return String Object will return with requested property or null
+     * @throws IOException with file notfound or compatibility issue
+     * @apiNote Read property file and fetch requested property value in to one String Object
+     * @Note Files.lines() method doesn't include line-termination character. If we want to read all text from a file
+     * in to a String we can use this
+     */
     /**
      * Read Given property form given property file in project resource
      *
@@ -107,6 +126,73 @@ public class MoraAccessProperties
         }finally {
             return properties;
         }
+    }
+
+    public Properties getAllPropertiesFromResource(String propertyFileName, Path dotenvPath) throws IOException
+    {
+        preloadDotEnv(dotenvPath);
+
+
+        LOGGER.debug(Thread.currentThread().getStackTrace(), "Properties from file {}", propertyFileName);
+        Properties properties = new Properties();
+        try(InputStream iStream = getClass().getClassLoader().getResourceAsStream(propertyFileName)){
+            if (iStream == null) {
+                throw new IOException("Resource not found: " + propertyFileName);
+            }
+            properties.load(iStream);
+        }
+
+        Properties resolved = new Properties();
+        for (String key : properties.stringPropertyNames()) {
+            String value = properties.getProperty(key);
+            resolved.setProperty(key, resolvePlaceholders(value));
+        }
+        return resolved;
+    }
+
+    private static void preloadDotEnv(Path dotenvPath) throws IOException {
+        if (dotenvPath == null || !Files.exists(dotenvPath)) return;
+
+        try (BufferedReader br = Files.newBufferedReader(dotenvPath, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int idx = line.indexOf('=');
+                if (idx <= 0) continue;
+
+                String key = line.substring(0, idx).trim();
+                String val = line.substring(idx + 1).trim();
+
+                // strip optional surrounding quotes
+                if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'"))) {
+                    val = val.substring(1, val.length() - 1);
+                }
+
+                // CLI/System property wins over .env
+                if (System.getProperty(key) == null) {
+                    System.setProperty(key, val);
+                }
+            }
+        }
+    }
+
+    private static String resolvePlaceholders(String input) {
+        if (input == null) return null;
+        Matcher m = PLACEHOLDER.matcher(input);
+        StringBuffer sb = new StringBuffer();
+
+        while (m.find()) {
+            String var = m.group(1);
+            String val = System.getProperty(var);
+            if (val == null) val = System.getenv(var);
+            if (val == null) {
+                throw new IllegalArgumentException("Missing env/property for placeholder: ${" + var + "}");
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(val));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     /**
